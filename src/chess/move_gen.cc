@@ -17,7 +17,7 @@ inline void AddMoves(MoveList &move_list, Square from, BitBoard to_bb) {
   if (!to_bb) return;
 
   constexpr auto move_template = [] {
-    std::array<U16, 64> move_template;
+    std::array<U16, 64> move_template{};
     for (U16 to = 0; to < 64; to++) {
       move_template[to] = to << 6;
     }
@@ -35,11 +35,13 @@ inline void AddMoves(MoveList &move_list, Square from, BitBoard to_bb) {
       upper, std::bit_cast<__m512i>(simd::UpperHalf(all_moves)));
 
   move_list.UnsafeWrite([&](Move *ptr) {
-    _mm512_storeu_si512(ptr, v0);
+    _mm256_storeu_si256(reinterpret_cast<__m256i *>(ptr),
+                        _mm512_castsi512_si256(v0));
     return std::popcount(lower);
   });
   move_list.UnsafeWrite([&](Move *ptr) {
-    _mm512_storeu_si512(ptr, v1);
+    _mm256_storeu_si256(reinterpret_cast<__m256i *>(ptr),
+                        _mm512_castsi512_si256(v1));
     return std::popcount(upper);
   });
 #else
@@ -55,9 +57,9 @@ inline void AddPawnMoves(MoveList &move_list, BitBoard to_bb) {
   if (!to_bb) return;
 
   constexpr auto move_template = [] {
-    std::array<U16, 64> move_template;
+    std::array<U16, 64> move_template{};
     for (U16 to = 0; to < 64; to++) {
-      move_template[to] = to << 6 | to;
+      move_template[to] = to << 6 | (to + offset);
     }
     return move_template;
   }();
@@ -65,19 +67,20 @@ inline void AddPawnMoves(MoveList &move_list, BitBoard to_bb) {
   const auto lower = static_cast<U32>(to_bb.AsU64());
   const auto upper = static_cast<U32>(to_bb.AsU64() >> 32);
 
-  const auto all_moves = simd::Load<U16, 64>(move_template.data()) +
-                         simd::Set<U16, 64>(static_cast<U16>(offset));
+  const auto all_moves = simd::Load<U16, 64>(move_template.data());
   const auto v0 = _mm512_maskz_compress_epi16(
       lower, std::bit_cast<__m512i>(simd::LowerHalf(all_moves)));
   const auto v1 = _mm512_maskz_compress_epi16(
       upper, std::bit_cast<__m512i>(simd::UpperHalf(all_moves)));
 
   move_list.UnsafeWrite([&](Move *ptr) {
-    _mm512_storeu_si512(ptr, v0);
+    _mm256_storeu_si256(reinterpret_cast<__m256i *>(ptr),
+                        _mm512_castsi512_si256(v0));
     return std::popcount(lower);
   });
   move_list.UnsafeWrite([&](Move *ptr) {
-    _mm512_storeu_si512(ptr, v1);
+    _mm256_storeu_si256(reinterpret_cast<__m256i *>(ptr),
+                        _mm512_castsi512_si256(v1));
     return std::popcount(upper);
   });
 #else
