@@ -25,7 +25,35 @@ inline void AddMoves(MoveList &move_list, Square from, BitBoard to_bb) {
   }();
 
   const auto mask = to_bb.AsU64();
-  const auto write_mask = _pext_u64(mask, mask);
+
+  const auto to_vec = _mm256_cvtepi8_epi16(_mm512_castsi512_si128(
+      _mm512_maskz_compress_epi8(mask, _mm512_loadu_si512(iota.data()))));
+  const auto from_vec = _mm256_set1_epi16(from);
+
+  const auto v = _mm256_add_epi16(_mm256_slli_epi16(to_vec, 6), from_vec);
+
+  move_list.UnsafeWrite([&](Move *ptr) {
+    _mm256_storeu_si256(reinterpret_cast<__m256i *>(ptr), v);
+    return std::popcount(mask);
+  });
+#else
+  for (Square to : to_bb) {
+    move_list.Push(Move(from, to));
+  }
+#endif
+}
+
+inline void AddQueenMoves(MoveList &move_list, Square from, BitBoard to_bb) {
+#if BUILD_HAS_AVX512VBMI2
+  if (!to_bb) return;
+
+  constexpr auto iota = [] {
+    std::array<U8, 64> iota{};
+    for (U8 i = 0; i < 64; i++) iota[i] = i;
+    return iota;
+  }();
+
+  const auto mask = to_bb.AsU64();
 
   const auto to_vec = _mm512_cvtepi8_epi16(_mm512_castsi512_si256(
       _mm512_maskz_compress_epi8(mask, _mm512_loadu_si512(iota.data()))));
@@ -34,7 +62,7 @@ inline void AddMoves(MoveList &move_list, Square from, BitBoard to_bb) {
   const auto v = _mm512_add_epi16(_mm512_slli_epi16(to_vec, 6), from_vec);
 
   move_list.UnsafeWrite([&](Move *ptr) {
-    _mm512_mask_storeu_epi16(ptr, write_mask, v);
+    _mm512_storeu_si512(reinterpret_cast<__m512i *>(ptr), v);
     return std::popcount(mask);
   });
 #else
@@ -56,17 +84,16 @@ inline void AddPawnMoves(MoveList &move_list, BitBoard to_bb) {
   }();
 
   const auto mask = to_bb.AsU64();
-  const auto write_mask = _pext_u64(mask, mask);
 
-  const auto to_vec = _mm512_cvtepi8_epi16(_mm512_castsi512_si256(
+  const auto to_vec = _mm_cvtepi8_epi16(_mm512_castsi512_si128(
       _mm512_maskz_compress_epi8(mask, _mm512_loadu_si512(iota.data()))));
-  const auto offset_vec = _mm512_set1_epi16(static_cast<I16>(offset));
+  const auto offset_vec = _mm_set1_epi16(static_cast<I16>(offset));
 
-  const auto v = _mm512_add_epi16(
-      _mm512_add_epi16(_mm512_slli_epi16(to_vec, 6), to_vec), offset_vec);
+  const auto v = _mm_add_epi16(_mm_add_epi16(_mm_slli_epi16(to_vec, 6), to_vec),
+                               offset_vec);
 
   move_list.UnsafeWrite([&](Move *ptr) {
-    _mm512_mask_storeu_epi16(ptr, write_mask, v);
+    _mm_storeu_si128(reinterpret_cast<__m128i *>(ptr), v);
     return std::popcount(mask);
   });
 #else
@@ -544,7 +571,7 @@ MoveList GenerateMoves(const Board &board) {
   }
 
   for (Square from : state.Queens(state.turn)) {
-    AddMoves(move_list, from, QueenMoves(from, occupied) & targets);
+    AddQueenMoves(move_list, from, QueenMoves(from, occupied) & targets);
   }
 
   AddMoves(move_list, king_square, KingAttacks(king_square) & targets);
