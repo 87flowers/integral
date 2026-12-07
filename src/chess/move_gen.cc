@@ -1,5 +1,7 @@
 #include "move_gen.h"
 
+#include <immintrin.h>
+
 #include <bit>
 
 #include "../../shared/simd.h"
@@ -16,33 +18,24 @@ inline void AddMoves(MoveList &move_list, Square from, BitBoard to_bb) {
 #if BUILD_HAS_AVX512VBMI2
   if (!to_bb) return;
 
-  constexpr auto move_template = [] {
-    std::array<U16, 64> move_template{};
-    for (U16 to = 0; to < 64; to++) {
-      move_template[to] = to << 6;
-    }
-    return move_template;
+  constexpr auto iota = [] {
+    std::array<U8, 64> iota{};
+    for (U8 i = 0; i < 64; i++) iota[i] = i;
+    return iota;
   }();
 
-  const auto lower = static_cast<U32>(to_bb.AsU64());
-  const auto upper = static_cast<U32>(to_bb.AsU64() >> 32);
+  const auto mask = to_bb.AsU64();
+  const auto write_mask = _pext_u64(mask, mask);
 
-  const auto all_moves =
-      simd::Load<U16, 64>(move_template.data()) + simd::Set<U16, 64>(from);
-  const auto v0 = _mm512_maskz_compress_epi16(
-      lower, std::bit_cast<__m512i>(simd::LowerHalf(all_moves)));
-  const auto v1 = _mm512_maskz_compress_epi16(
-      upper, std::bit_cast<__m512i>(simd::UpperHalf(all_moves)));
+  const auto to_vec = _mm512_cvtepi8_epi16(_mm512_castsi512_si256(
+      _mm512_maskz_compress_epi8(mask, _mm512_loadu_si512(iota.data()))));
+  const auto from_vec = _mm512_set1_epi16(from);
+
+  const auto v = _mm512_add_epi16(_mm512_slli_epi16(to_vec, 6), from_vec);
 
   move_list.UnsafeWrite([&](Move *ptr) {
-    _mm256_storeu_si256(reinterpret_cast<__m256i *>(ptr),
-                        _mm512_castsi512_si256(v0));
-    return std::popcount(lower);
-  });
-  move_list.UnsafeWrite([&](Move *ptr) {
-    _mm256_storeu_si256(reinterpret_cast<__m256i *>(ptr),
-                        _mm512_castsi512_si256(v1));
-    return std::popcount(upper);
+    _mm512_mask_storeu_epi16(ptr, write_mask, v);
+    return std::popcount(mask);
   });
 #else
   for (Square to : to_bb) {
@@ -56,32 +49,25 @@ inline void AddPawnMoves(MoveList &move_list, BitBoard to_bb) {
 #if BUILD_HAS_AVX512VBMI2
   if (!to_bb) return;
 
-  constexpr auto move_template = [] {
-    std::array<U16, 64> move_template{};
-    for (U16 to = 0; to < 64; to++) {
-      move_template[to] = to << 6 | (to + offset);
-    }
-    return move_template;
+  constexpr auto iota = [] {
+    std::array<U8, 64> iota{};
+    for (U8 i = 0; i < 64; i++) iota[i] = i;
+    return iota;
   }();
 
-  const auto lower = static_cast<U32>(to_bb.AsU64());
-  const auto upper = static_cast<U32>(to_bb.AsU64() >> 32);
+  const auto mask = to_bb.AsU64();
+  const auto write_mask = _pext_u64(mask, mask);
 
-  const auto all_moves = simd::Load<U16, 64>(move_template.data());
-  const auto v0 = _mm512_maskz_compress_epi16(
-      lower, std::bit_cast<__m512i>(simd::LowerHalf(all_moves)));
-  const auto v1 = _mm512_maskz_compress_epi16(
-      upper, std::bit_cast<__m512i>(simd::UpperHalf(all_moves)));
+  const auto to_vec = _mm512_cvtepi8_epi16(_mm512_castsi512_si256(
+      _mm512_maskz_compress_epi8(mask, _mm512_loadu_si512(iota.data()))));
+  const auto offset_vec = _mm512_set1_epi16(static_cast<I16>(offset));
+
+  const auto v = _mm512_add_epi16(
+      _mm512_add_epi16(_mm512_slli_epi16(to_vec, 6), to_vec), offset_vec);
 
   move_list.UnsafeWrite([&](Move *ptr) {
-    _mm256_storeu_si256(reinterpret_cast<__m256i *>(ptr),
-                        _mm512_castsi512_si256(v0));
-    return std::popcount(lower);
-  });
-  move_list.UnsafeWrite([&](Move *ptr) {
-    _mm256_storeu_si256(reinterpret_cast<__m256i *>(ptr),
-                        _mm512_castsi512_si256(v1));
-    return std::popcount(upper);
+    _mm512_mask_storeu_epi16(ptr, write_mask, v);
+    return std::popcount(mask);
   });
 #else
   for (Square to : to_bb) {
